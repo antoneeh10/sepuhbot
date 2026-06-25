@@ -8,6 +8,7 @@ import fs from 'fs'
 import axios from 'axios'
 import * as cheerio from 'cheerio'
 import instagramGetUrl from 'instagram-url-direct'
+import readline from 'readline' // buat nanya opsi di terminal gres!
 
 const removebgClient = api('@removebg/v1.0#m7q5g3t2m2l')
 
@@ -19,6 +20,12 @@ const GEMINI_API_KEY = 'AIzaSyC1TaNsFGwEGbEnI7XElM_Ltmz2rYO-aAs'     // Tempel A
 
 const startTime = Date.now()
 let aiSessionActive = false // State monitoring buat /aistart dan /aiend gres!
+
+// helper readline buat interaksi menu terminal wak
+const question = (text) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout })
+    return new Promise((resolve) => rl.question(text, (answer) => { rl.close(); resolve(answer) }))
+}
 
 async function connectToWhatsApp() {
     const { version } = await fetchLatestBaileysVersion()
@@ -33,12 +40,47 @@ async function connectToWhatsApp() {
         syncFullHistory: false
     })
 
+    // ==========================================
+    // HYBRID DUAL OPSI LOGIN: QR CODE ATAU PAIRING CODE 🗿🤙
+    // ==========================================
+    if (!sock.authState.creds.registered) {
+        console.log('\n==============================================')
+        console.log('🔥 METODE LOGIN BOT WA - SEPUH DEV 2026 🔥')
+        console.log('1. Pake QR Code (Buka laptop lu nyet 😭)')
+        console.log('2. Pake Pairing Code (Kaum rebahan hp satu 🗿)')
+        console.log('==============================================\n')
+        
+        const opsi = await question('pilih metode login (ketik 1 ato 2) bre: ')
+        
+        if (opsi.trim() === '2') {
+            const nomorBot = await question('\nmasukin nomor wa bot lu (contoh: 628123456789): ')
+            const cleanNomor = nomorBot.replace(/[^0-9]/g, '')
+            
+            setTimeout(async () => {
+                try {
+                    let code = await sock.requestPairingCode(cleanNomor)
+                    code = code?.match(/.{1,4}/g)?.join('-') || code
+                    console.log(`\n==============================================`)
+                    console.log(`🔥 NIH KODE PAIRING LU NYET, COPAS KE WA HP LU: ${code}`)
+                    console.log(`==============================================\n`)
+                } catch (err) {
+                    console.log('gagal minta kode pairing bre, coba restart:', err)
+                }
+            }, 3000)
+        } else {
+            console.log('\n[!] mode QR code aktif, meluncur gres... 🗿')
+        }
+    }
+
     sock.ev.on('connection.update', (update) => {
         const { connection, lastDisconnect, qr } = update
-        if (qr) {
+        
+        // Cuma munculin QR kalo user ga milih pairing code gres
+        if (qr && !sock.authState.creds.registered) {
             console.log('\nWOI SCAN KALO KEBUKA LAGI BRE: 🗿')
             qrcodeTerminal.generate(qr, { small: true })
         }
+        
         if (connection === 'close') {
             const statusCode = lastDisconnect?.error?.output?.statusCode
             if (statusCode !== DisconnectReason.loggedOut) {
@@ -357,15 +399,12 @@ _© 2026 sepuh dev - running nonstop cloud_`
                     contents: [{ role: 'user', parts: [{ text: promptUser }] }],
                     systemInstruction: {
                         parts: [{
-                            text: (
-                                "lu adalah asisten AI pribadi berwujud gen z tiktok Indonesia asli yang absurd dan super santai. "
-                                "aturan wajib dan mutlak:\n"
-                                "1. dilarang keras menyuruh user kirim gambar. jawab aja langsung.\n"
-                                "2. wajib menggunakan huruf kecil semua tanpa ada huruf kapital sedikit pun, kecuali pas kaget (kapital semua hanya pas kaget).\n"
-                                "3. pake bahasa gaul internet abis: gak, nambahin, lu, gua, ngakak, cok, coy, bre, woi, wak, bilek, p.\n"
-                                "4. aturan emoji: 🗿 buat datar/netral, 😭 buat lucu/bingung (jangan pake 😂), 🙂/🙃/🥲 buat sedih/ngenes.\n"
-                                "5. kalau pr/soal beri jawaban super pendek ringkas. kalau obrolan biasa beri respon panjang seru layaknya sahabat dekat."
-                            )
+                            text: `lu adalah asisten AI pribadi berwujud gen z tiktok Indonesia asli yang absurd dan super santai. Aturan wajib dan mutlak:
+1. dilarang keras menyuruh user kirim gambar. jawab aja langsung.
+2. wajib menggunakan huruf kecil semua tanpa ada huruf kapital sedikit pun, kecuali pas kaget (kapital semua hanya pas kaget).
+3. pake bahasa gaul internet abis: gak, nambahin, lu, gua, ngakak, cok, coy, bre, woi, wak, bilek, p.
+4. aturan emoji: 🗿 buat datar/netral, 😭 buat lucu/bingung (jangan pake 😂), 🙂/🙃/🥲 buat sedih/ngenes.
+5. kalau pr/soal beri jawaban super pendek ringkas. kalau obrolan biasa beri respon panjang seru layaknya sahabat dekat.`
                         }]
                     }
                 }, { headers: { 'Content-Type': 'application/json' } })
