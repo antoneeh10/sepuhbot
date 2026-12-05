@@ -9,12 +9,19 @@ import http from 'http'
 import axios from 'axios'
 import readline from 'readline'
 import ffmpeg from 'fluent-ffmpeg'
+import ffmpegStatic from 'ffmpeg-static'
 import webp from 'node-webpmux'
 import { fileURLToPath } from 'url'
 
 // ==========================================
-// MULTIPLATFORM PATH RESOLVER (LINUX / WINDOWS / MACOS) 🔥
+// MULTIPLATFORM FFMPEG & PATH RESOLVER (WINDOWS / LINUX / MACOS) 🔥
 // ==========================================
+const resolvedFfmpegPath = typeof ffmpegStatic === 'string' ? ffmpegStatic : ffmpegStatic?.default
+if (resolvedFfmpegPath && fs.existsSync(resolvedFfmpegPath)) {
+    ffmpeg.setFfmpegPath(resolvedFfmpegPath)
+    console.log(`[FFmpeg] Binary aktif: ${resolvedFfmpegPath}`)
+}
+
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
@@ -445,7 +452,6 @@ async function processVideoJobWithProgress(sock, jid, quotedMsg, options) {
         { quoted: quotedMsg }
     )
 
-    // Helper POST multipart/form-data dengan 1 field spesifik (anti "Unexpected file field" Multer)
     const postUpload = async (fieldName) => {
         const form = new FormData()
         const blob = new Blob([videoBuffer], { type: 'video/mp4' })
