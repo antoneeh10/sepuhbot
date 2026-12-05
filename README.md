@@ -165,7 +165,6 @@ FFmpeg juga harus diinstal secara terpisah dan tersedia melalui PATH sistem.
 node bot.js
 ```
 
-> Sesuaikan `index.js` dengan nama file utama jika berbeda.
 
 6. Pilih metode login melalui terminal:
    - `1` untuk QR Code.
