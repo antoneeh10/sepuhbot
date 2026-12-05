@@ -138,7 +138,7 @@ Install terlebih dahulu packages ini
 ```
 npm install @yanz_tksrv/sepuhbot
 ```
-Atau git clone packages ini
+Lalu clone proyek ini
 ```
 git clone https://github.com/antoneeh10/sepuhbot.git
 cd sepuhbot
