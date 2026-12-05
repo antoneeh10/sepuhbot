@@ -145,6 +145,7 @@ Jika proyek sudah memiliki `package.json`, jalankan:
 
 ```bash
  npm install @yanz_tksrv/sepuhbot --legacy-peer-deps
+ npm install qrcode
 ```
 
 Jika belum, inisialisasi proyek dan pasang package yang digunakan:
