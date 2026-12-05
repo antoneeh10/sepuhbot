@@ -249,7 +249,8 @@ File sementara untuk pemrosesan media dibuat di folder utama dan dihapus setelah
 
 ## 📝 Lisensi dan Atribusi
 
-Tambahkan informasi lisensi proyek pada file `LICENSE.md` dan kredit library atau layanan pihak ketiga pada `ATTRIBUTION.md` sesuai lisensi dan ketentuan masing-masing.
+Lihat pada halaman License (MIT License)
+Atribusi Lihat pada halaman [ATRIBUTION.md](ATRIBUTION.md).
 
 ## © Credits
 
