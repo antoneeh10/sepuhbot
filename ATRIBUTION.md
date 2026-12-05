@@ -54,5 +54,3 @@ kode asli proyek ini didistribusikan berdasarkan lisensi yang tercantum dalam [`
 lisensi proyek ini tidak menggantikan atau mengubah lisensi, hak cipta, maupun ketentuan penggunaan komponen dan layanan pihak ketiga.
 
 ---
-
-**catatan:** atribusi ini disusun berdasarkan integrasi yang terlihat pada source code proyek. periksa kembali dependensi dan layanan yang aktif pada versi yang akan dirilis, lalu tambahkan atau perbarui atribusi jika ada komponen baru.
