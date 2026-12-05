@@ -253,7 +253,7 @@ Tambahkan informasi lisensi proyek pada file `LICENSE.md` dan kredit library ata
 
 ## © Credits
 
-**antoneeh10 (Ardian)**
-**Sepuh Dev** — Powered by TakeServer API.
+**antoneeh10 (Ardian)** <br>
+**Sepuh Bot** — Powered by TakeServer API.
 
 Dibuat dengan Node.js, Baileys, dan berbagai library open-source.
