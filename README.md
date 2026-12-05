@@ -134,6 +134,16 @@ Modul bawaan Node.js yang digunakan antara lain `fs`, `path`, `http`, dan `readl
 
 ### Instalasi dependency
 
+Install terlebih dahulu packages ini
+```
+npm install @yanz_tksrv/sepuhbot
+```
+Atau git clone packages ini
+```
+git clone https://github.com/antoneeh10/sepuhbot.git
+cd sepuhbot
+```
+
 Jika proyek sudah memiliki `package.json`, jalankan:
 
 ```bash
