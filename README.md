@@ -143,7 +143,7 @@ Atau git clone packages ini
 git clone https://github.com/antoneeh10/sepuhbot.git
 cd sepuhbot
 ```
-
+Cek `package.json` menggunakan `ls` (windows powershell/linux/macos) atau menggunakan `dir` (windows) <br>
 Jika proyek sudah memiliki `package.json`, jalankan:
 
 ```bash
