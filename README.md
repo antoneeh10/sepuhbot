@@ -152,7 +152,6 @@ Jika belum, inisialisasi proyek dan pasang package yang digunakan:
 
 ```bash
 npm init -y
-npm install @whiskeysockets/baileys qrcode-terminal jimp qrcode axios fluent-ffmpeg node-webpmux
 ```
 
 Pastikan proyek dikonfigurasi untuk menggunakan ES Modules, misalnya dengan menambahkan `"type": "module"` pada `package.json`.
