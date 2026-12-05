@@ -144,7 +144,7 @@ Cek `package.json` menggunakan `ls` (windows powershell/linux/macos) atau menggu
 Jika proyek sudah memiliki `package.json`, jalankan:
 
 ```bash
-npm install --legacy-peer-deps
+ npm install @yanz_tksrv/sepuhbot -- legacy-deps
 ```
 
 Jika belum, inisialisasi proyek dan pasang package yang digunakan:
