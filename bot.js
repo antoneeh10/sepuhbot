@@ -56,7 +56,7 @@ let isConnected = false
 let botNumber = '-'
 let processedMessages = 0
 const activityLogs = []
-const botSentMessageIds = new Set() // tracker biar bot gak balesin chatnya sendiri (anti-loop)
+const botSentMessageIds = new Set()
 
 function pushLog(msg) {
     const timeStr = new Date().toLocaleTimeString('id-ID', { hour12: false })
@@ -74,7 +74,6 @@ function formatUptime() {
     return `${hours}:${minutes}:${seconds}`
 }
 
-// wrapper kirim pesan biar ID-nya ke-track (cegah self-bot infinite loop)
 async function sendTrackedMessage(sock, jid, content, options = {}) {
     const sent = await sock.sendMessage(jid, content, options)
     if (sent?.key?.id) {
@@ -84,7 +83,14 @@ async function sendTrackedMessage(sock, jid, content, options = {}) {
     return sent
 }
 
-// helper reaction loading (⏳ -> ✅ / ❌) biar gak spam bubble teks
+async function editTrackedMessage(sock, jid, messageKey, newText) {
+    try {
+        await sock.sendMessage(jid, { text: newText, edit: messageKey })
+    } catch (err) {
+        pushLog(`[edit msg warning] ${err.message}`)
+    }
+}
+
 async function reactMsg(sock, m, emoji) {
     try {
         await sock.sendMessage(m.key.remoteJid, {
@@ -287,7 +293,7 @@ async function createWebpSticker(inputBufferOrUrl, packname = botConfig.packName
 }
 
 // ==========================================
-// HELPER AUDIO OPUS 16KHZ & SOUND STICKER (WRITER FIELD 26) 🔥
+// HELPER AUDIO OPUS 16KHZ (MAX 15 DETIK) & SOUND STICKER 🔥
 // ==========================================
 async function convertToOpusAudio(inputBufferOrUrl) {
     const id = Date.now() + '_' + Math.floor(Math.random() * 10000)
@@ -303,7 +309,7 @@ async function convertToOpusAudio(inputBufferOrUrl) {
     fs.writeFileSync(tmpIn, audBuffer)
 
     try {
-        let durationSec = 3
+        let durationSec = 5
         await new Promise((resolve, reject) => {
             ffmpeg(tmpIn)
                 .outputOptions([
@@ -311,7 +317,7 @@ async function convertToOpusAudio(inputBufferOrUrl) {
                     '-b:a', '24k',
                     '-ar', '16000',
                     '-ac', '1',
-                    '-t', '00:00:10',
+                    '-t', '00:00:15',
                     '-vn'
                 ])
                 .toFormat('ogg')
@@ -321,7 +327,7 @@ async function convertToOpusAudio(inputBufferOrUrl) {
                         if (parts.length === 3) {
                             const total = (+parts[0]) * 3600 + (+parts[1]) * 60 + parseFloat(parts[2])
                             if (!isNaN(total) && total > 0) {
-                                durationSec = Math.min(10, Math.max(1, Math.round(total)))
+                                durationSec = Math.min(15, Math.max(1, Math.round(total)))
                             }
                         }
                     }
@@ -341,7 +347,7 @@ async function convertToOpusAudio(inputBufferOrUrl) {
 
 async function sendHybridSoundSticker(sock, jid, stickerBuffer, opusData, isAnimated, quotedMsg) {
     const opusBuffer = Buffer.isBuffer(opusData) ? opusData : opusData.buffer
-    const audioSeconds = opusData?.seconds || 3
+    const audioSeconds = opusData?.seconds || 5
 
     try {
         const stickerMedia = await prepareWAMessageMedia(
@@ -403,7 +409,7 @@ async function sendHybridSoundSticker(sock, jid, stickerBuffer, opusData, isAnim
 }
 
 // ==========================================
-// HELPER UNIVERSAL DOWNLOADER TAKESERVER API 🔥
+// HELPER UNIVERSAL DOWNLOADER & JOB PROGRESS (DOWNTIK API v1.2.7) 🔥
 // ==========================================
 const fetchTakeServerMedia = async (platform, targetUrl) => {
     const endpoint = `${DOWNLOADER_BASE_URL}/${platform}?url=${encodeURIComponent(targetUrl)}`
@@ -422,6 +428,109 @@ const fetchTakeServerMedia = async (platform, targetUrl) => {
     return { raw: data, mediaUrl, title, author, mediaType, isAudio, allDownloads: downloads }
 }
 
+function buildProgressBar(percent) {
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)))
+    const filled = Math.round(clamped / 10)
+    const empty = 10 - filled
+    return `[${'█'.repeat(filled)}${'░'.repeat(empty)}] *${clamped}%*`
+}
+
+async function processVideoJobWithProgress(sock, jid, quotedMsg, options) {
+    const { jobTitle, endpointPath, statusPrefix, videoBuffer, extraFields = {} } = options
+
+    const statusMsg = await sendTrackedMessage(
+        sock,
+        jid,
+        { text: `*⏳ ${jobTitle}*\n\n${buildProgressBar(0)}\n_mengunggah video ke server DownTik API..._` },
+        { quoted: quotedMsg }
+    )
+
+    const form = new FormData()
+    const blob = new Blob([videoBuffer], { type: 'video/mp4' })
+    form.append('video', blob, 'input.mp4')
+    form.append('file', blob, 'input.mp4')
+    for (const [k, v] of Object.entries(extraFields)) {
+        form.append(k, String(v))
+    }
+
+    const startRes = await fetch(`${DOWNLOADER_BASE_URL}/${endpointPath}`, {
+        method: 'POST',
+        body: form
+    })
+
+    if (!startRes.ok) {
+        const errText = await startRes.text().catch(() => '')
+        throw new Error(`HTTP ${startRes.status}: ${errText.slice(0, 120)}`)
+    }
+
+    const startJson = await startRes.json()
+    const jobId = startJson?.jobId || startJson?.job_id || startJson?.id || startJson?.result?.jobId
+
+    // Jika server langsung mengembalikan hasil tanpa async jobId
+    const directResultUrl = startJson?.url || startJson?.download_url || startJson?.result?.url
+    if (!jobId && directResultUrl) {
+        await editTrackedMessage(sock, jid, statusMsg.key, `*✅ ${jobTitle}*\n\n${buildProgressBar(100)}\n_selesai! mengirim hasil video..._`)
+        return directResultUrl
+    }
+
+    if (!jobId) {
+        throw new Error('Server tidak mengembalikan jobId ataupun URL hasil.')
+    }
+
+    let lastPercent = -1
+    let lastStage = ''
+    const maxAttempts = 90 // maks ~3 menit polling
+
+    for (let i = 0; i < maxAttempts; i++) {
+        await new Promise(r => setTimeout(r, 2000))
+
+        let statusData = null
+        try {
+            const { data } = await axios.get(`${DOWNLOADER_BASE_URL}/${statusPrefix}/${jobId}`, { timeout: 15000 })
+            statusData = data?.result || data
+        } catch {
+            // Fallback ke endpoint /api/job/status/:jobId jika route spesifik gagal
+            const { data } = await axios.get(`${DOWNLOADER_BASE_URL}/job/status/${jobId}`, { timeout: 15000 })
+            statusData = data?.result || data
+        }
+
+        const state = String(statusData?.status || statusData?.state || '').toLowerCase()
+        const rawProgress = statusData?.progress ?? statusData?.percentage ?? statusData?.percent ?? (state === 'completed' || state === 'done' ? 100 : Math.min(95, (i + 1) * 5))
+        const percent = Math.max(0, Math.min(100, Math.round(Number(rawProgress) || 0)))
+        const stageText = statusData?.message || statusData?.stage || state || 'memproses frame video...'
+
+        if (percent !== lastPercent || stageText !== lastStage) {
+            lastPercent = percent
+            lastStage = stageText
+            await editTrackedMessage(
+                sock,
+                jid,
+                statusMsg.key,
+                `*⚙️ ${jobTitle}*\n\n${buildProgressBar(percent)}\n📌 *Status:* ${stageText}`
+            )
+        }
+
+        if (state === 'completed' || state === 'done' || state === 'success' || percent >= 100) {
+            const outputUrl = statusData?.url || statusData?.download_url || statusData?.outputUrl || statusData?.result?.url
+            if (outputUrl) {
+                await editTrackedMessage(
+                    sock,
+                    jid,
+                    statusMsg.key,
+                    `*✅ ${jobTitle}*\n\n${buildProgressBar(100)}\n_proses selesai, mengirim video..._`
+                )
+                return outputUrl
+            }
+        }
+
+        if (state === 'failed' || state === 'error') {
+            throw new Error(statusData?.error || statusData?.message || 'Proses video gagal di server.')
+        }
+    }
+
+    throw new Error('Timeout menunggu proses video selesai.')
+}
+
 let activeSock = null
 
 async function connectToWhatsApp(savedPairingNumber = null, isReconnect = false) {
@@ -431,7 +540,6 @@ async function connectToWhatsApp(savedPairingNumber = null, isReconnect = false)
     let usePairing = false
     let cleanNomor = savedPairingNumber
 
-    // Cek sesi terdaftar. Jika belum dan terminal interaktif (bukan background/auto-boot), tanya metode login
     if (!state.creds.registered && !cleanNomor && !isReconnect) {
         if (process.stdin.isTTY) {
             console.log('\n==============================================')
@@ -611,8 +719,6 @@ async function connectToWhatsApp(savedPairingNumber = null, isReconnect = false)
             const m = event.messages[0]
             if (!m?.message) return
             if (m.key?.remoteJid === 'status@broadcast') return
-
-            // Cegah bot merespon pesan yang baru saja dikirim oleh bot sendiri
             if (m.key?.id && botSentMessageIds.has(m.key.id)) return
 
             const isFromMe = Boolean(m.key?.fromMe)
@@ -629,10 +735,6 @@ async function connectToWhatsApp(savedPairingNumber = null, isReconnect = false)
             const quotedVideo = quotedMsg?.videoMessage || null
             const quotedAudio = quotedMsg?.audioMessage || null
 
-            // Aturan Hybrid Self-Bot:
-            // - Semua command (awalan '.' atau '/', atau 'p'/'ping') bisa dipakai oleh owner (fromMe) MAUPUN orang lain.
-            // - Auto-stiker kirim foto tanpa caption cuma aktif buat owner (biar gak ganggu orang kirim foto biasa di grup).
-            // - Fitur AI Chat aktif buat orang lain jika aiSessionActive = true, dan buat owner jika pakai prefix '.ai <tanya>' atau di chat pribadi ke diri sendiri.
             const isKnownPrefix = command.startsWith('.') || command.startsWith('/') || command === 'p' || command === 'ping'
             if (!isKnownPrefix && !(isFromMe && directImage && !messageText) && !botConfig.aiSessionActive) {
                 return
@@ -649,8 +751,8 @@ async function connectToWhatsApp(savedPairingNumber = null, isReconnect = false)
                 const localeTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(/\./g, ':')
 
                 const menuText = `◦ *Library:* Baileys V ${version.join('.')}
-◦ *OS Engine:* ${os.platform()} (${os.arch()})
-◦ *Mode:* Hybrid (Self + Public)
+◦ *API Engine:* DownTik & Media Tools v1.2.7
+◦ *OS:* ${os.platform()} (${os.arch()}) | Hybrid Mode
 
 - Uptime : ${formatUptime()}
 - Tanggal : ${localeDate}
@@ -662,15 +764,21 @@ async function connectToWhatsApp(savedPairingNumber = null, isReconnect = false)
 - .ping / p
 - .speedtest / .speed
 - .stiker (reply foto / video gif)
-- .saudio <teks/link> (reply foto / video)
+- .saudio <teks/link> (reply foto / video, max 15s)
 - .brat <teks + emoji>
 - .smeme <atas|bawah> (reply foto)
 
-- *📥 TAKESERVER UNIFIED DOWNLOADER*
+- *📥 DOWNTIK & MEDIA TOOLS API v1.2.7*
 - .tiktok / .tikdl <link>
 - .instagram / .ig <link>
+- .x / .twitter <link>
+- .facebook / .fb <link>
+- .threads <link>
 - .youtube / .yt <link>
 - .ytmp3 / .yta <link>
+- .resolve <link>
+- .patchvideo [60|120] (reply video + live progress)
+- .hdr / .converthdr (reply video + live progress)
 
 - *🛠️ TOOLS MENU (INTEGRATED ENGINE)*
 - /aistart (Nyalain Engine Web AI)
@@ -682,12 +790,11 @@ async function connectToWhatsApp(savedPairingNumber = null, isReconnect = false)
 
 - *System Inject:* Anti-Sider Grup [${botConfig.antiSider ? 'ACTIVE' : 'OFF'}]
   
-_© 2026 sepuh dev - powered by takeserver api_`
+_© 2026 sepuh dev - powered by downtik & takeserver api_`
 
                 return await sendTrackedMessage(sock, m.key.remoteJid, { text: menuText })
             }
 
-            // Kontrol AI Session khusus owner (fromMe)
             if (command === '/aistart') {
                 if (!isFromMe) return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'khusus owner bot yang bisa nyalain mode ini bre 🗿' })
                 saveConfig({ aiSessionActive: true })
@@ -739,7 +846,7 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
             }
 
             // ==========================================
-            // UNIFIED DOWNLOADER (TIKTOK, IG, YT, YTMP3) 🔥
+            // UNIFIED DOWNLOADER v1.2.7 (TIKTOK, IG, X/TWITTER, FB, THREADS, YT, YTMP3, RESOLVE) 🔥
             // ==========================================
             const downloaderMap = {
                 '.tt': 'tiktok',
@@ -747,21 +854,35 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                 '.tikdl': 'tiktok',
                 '.ig': 'instagram',
                 '.instagram': 'instagram',
+                '.x': 'x',
+                '.twitter': 'twitter',
+                '.twt': 'twitter',
+                '.fb': 'fb',
+                '.facebook': 'facebook',
+                '.threads': 'threads',
                 '.yt': 'youtube',
                 '.youtube': 'youtube',
                 '.ytmp4': 'youtube',
                 '.ytmp3': 'youtube/mp3',
-                '.yta': 'youtube/mp3'
+                '.yta': 'youtube/mp3',
+                '.resolve': 'resolve'
             }
 
             if (downloaderMap[command]) {
                 if (!args) return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'link-nya mana cok? 😭' })
                 const platform = downloaderMap[command]
-                pushLog(`Downloader ${platform} -> ${args.trim()}`)
+                pushLog(`Downloader [${platform}] -> ${args.trim()}`)
                 await reactMsg(sock, m, '⏳')
 
                 try {
-                    const { mediaUrl, title, author, mediaType, isAudio } = await fetchTakeServerMedia(platform, args.trim())
+                    const { raw, mediaUrl, title, author, mediaType, isAudio } = await fetchTakeServerMedia(platform, args.trim())
+
+                    if (platform === 'resolve') {
+                        const resolvedUrl = mediaUrl || raw?.resolvedUrl || raw?.result?.resolvedUrl || '-'
+                        const teksResolve = `*🔍 URL RESOLVE SUCCESS* 🗿\n\n📝 *Title:* ${title || '-'}\n👤 *Author:* ${author || '-'}\n📦 *Type:* ${mediaType || '-'}\n🔗 *Direct URL:* ${resolvedUrl}`
+                        await reactMsg(sock, m, '✅')
+                        return await sendTrackedMessage(sock, m.key.remoteJid, { text: teksResolve })
+                    }
 
                     if (!mediaUrl) {
                         await reactMsg(sock, m, '❌')
@@ -791,6 +912,51 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                     pushLog(`error downloader [${platform}]: ${e.message}`)
                     await reactMsg(sock, m, '❌')
                     return await sendTrackedMessage(sock, m.key.remoteJid, { text: `gagal nembak api *${platform}* takeserver bre, cek server atau link-nya valid kagak! 🥲` })
+                }
+            }
+
+            // ==========================================
+            // VIDEO PROCESSOR: PATCH VIDEO 60/120FPS & CONVERT HDR (LIVE EDIT PROGRESS) 🔥
+            // ==========================================
+            if (command === '.patchvideo' || command === '.patchfps' || command === '.hdr' || command === '.converthdr') {
+                const targetVideo = directVideo || quotedVideo
+                if (!targetVideo) {
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'reply atau kirim video-nya dulu cok! 😭' })
+                }
+
+                const isHdr = command === '.hdr' || command === '.converthdr'
+                const targetFps = args.trim() === '120' ? 120 : 60
+
+                pushLog(`Video Processor [${isHdr ? 'convert-hdr' : `patch-video ${targetFps}fps`}] dimulai...`)
+                await reactMsg(sock, m, '⏳')
+
+                try {
+                    const stream = await downloadContentFromMessage(targetVideo, 'video')
+                    let videoBuffer = Buffer.from([])
+                    for await (const chunk of stream) { videoBuffer = Buffer.concat([videoBuffer, chunk]) }
+
+                    const outputUrl = await processVideoJobWithProgress(sock, m.key.remoteJid, m, {
+                        jobTitle: isHdr ? 'CONVERT VIDEO HDR' : `PATCH VIDEO ${targetFps}FPS`,
+                        endpointPath: isHdr ? 'convert-hdr' : 'patch-video',
+                        statusPrefix: isHdr ? 'job/status' : 'patch-video/status',
+                        videoBuffer,
+                        extraFields: isHdr ? {} : { fps: targetFps }
+                    })
+
+                    await sendTrackedMessage(
+                        sock,
+                        m.key.remoteJid,
+                        {
+                            video: { url: outputUrl },
+                            caption: `*${isHdr ? 'HDR CONVERSION' : `PATCH ${targetFps}FPS`} SUCCESS* 😭🔥\n\n_powered by DownTik & Media Tools API v1.2.7_`
+                        },
+                        { quoted: m }
+                    )
+                    return await reactMsg(sock, m, '✅')
+                } catch (err) {
+                    pushLog(`error video processor: ${err.message}`)
+                    await reactMsg(sock, m, '❌')
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: `gagal proses video bre: ${err.message} 🥲` })
                 }
             }
 
@@ -852,7 +1018,7 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
             }
 
             // ==========================================
-            // HYBRID SOUND STICKER: FOTO & VIDEO BERGERAK + AUDIO (.saudio) 🔥
+            // HYBRID SOUND STICKER: FOTO & VIDEO BERGERAK + AUDIO (.saudio - MAX 15 DETIK) 🔥
             // ==========================================
             if (command === '.saudio' || command === '.stikeraudio') {
                 const targetImage = directImage || quotedImage
@@ -862,10 +1028,10 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                     return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'reply foto atau video-nya dulu cok! 😭' })
                 }
                 if (targetImage && !args && !quotedAudio) {
-                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'kalo foto kasih teks TTS atau link mp3 bre! contoh: .saudio anjay mabar' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'kalo foto kasih teks TTS, link mp3, atau reply VN/audio bre! contoh: .saudio anjay mabar' })
                 }
 
-                pushLog(`Render Sound Sticker (${targetVideo ? 'video' : 'foto'}) • pack="${botConfig.packName}" author="${botConfig.authorName}"`)
+                pushLog(`Render Sound Sticker (${targetVideo ? 'video' : 'foto'}) • max 15s • pack="${botConfig.packName}" author="${botConfig.authorName}"`)
                 await reactMsg(sock, m, '⏳')
 
                 try {
@@ -879,7 +1045,12 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                     const stickerBuffer = await createWebpSticker(mediaBuffer, botConfig.packName, botConfig.authorName, isVideo)
 
                     let audioInput
-                    if (args && args.trim().startsWith('http')) {
+                    if (quotedAudio) {
+                        const audStream = await downloadContentFromMessage(quotedAudio, 'audio')
+                        let audBuf = Buffer.from([])
+                        for await (const chunk of audStream) { audBuf = Buffer.concat([audBuf, chunk]) }
+                        audioInput = audBuf
+                    } else if (args && args.trim().startsWith('http')) {
                         audioInput = args.trim()
                     } else if (args && args.trim().length > 0) {
                         audioInput = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(args.trim())}&tl=id&client=tw-ob`
@@ -889,7 +1060,7 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
 
                     const opusData = await convertToOpusAudio(audioInput)
                     const modeDipakai = await sendHybridSoundSticker(sock, m.key.remoteJid, stickerBuffer, opusData, isVideo, m)
-                    pushLog(`Sound sticker terkirim via ${modeDipakai}`)
+                    pushLog(`Sound sticker (${opusData.seconds}s) terkirim via ${modeDipakai}`)
                     await reactMsg(sock, m, '✅')
                 } catch (err) {
                     pushLog(`error hybrid sound sticker: ${err.message}`)
@@ -1107,7 +1278,6 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
     sock.ev.on('creds.update', saveCreds)
 }
 
-// Graceful shutdown di Linux, Windows, & macOS
 function gracefulExit(signal) {
     pushLog(`Menerima sinyal ${signal}, menutup koneksi bot & dashboard...`)
     if (dashboardServer) dashboardServer.close()
