@@ -420,6 +420,20 @@ async function sendHybridSoundSticker(sock, jid, stickerBuffer, opusData, isAnim
 // ==========================================
 const fetchTakeServerMedia = async (platform, targetUrl) => {
     const endpoint = `${DOWNLOADER_BASE_URL}/${platform}?url=${encodeURIComponent(targetUrl)}`
+
+    // Khusus /api/youtube/mp3 backend langsung streaming binary audio/mpeg
+    if (platform === 'youtube/mp3') {
+        return {
+            raw: null,
+            mediaUrl: endpoint,
+            title: 'YouTube MP3 Audio',
+            author: '',
+            mediaType: 'audio',
+            isAudio: true,
+            allDownloads: []
+        }
+    }
+
     const { data } = await axios.get(endpoint, { timeout: 60000 })
 
     const res = data?.result || data
@@ -430,7 +444,7 @@ const fetchTakeServerMedia = async (platform, targetUrl) => {
     const title = res?.title || data?.title || ''
     const author = res?.author?.username ? `@${res.author.username}` : (res?.author?.name || '')
     const mediaType = (res?.type || picked?.type || '').toLowerCase()
-    const isAudio = platform === 'youtube/mp3' || mediaType === 'audio' || mediaType === 'mp3'
+    const isAudio = mediaType === 'audio' || mediaType === 'mp3'
 
     return { raw: data, mediaUrl, title, author, mediaType, isAudio, allDownloads: downloads }
 }
@@ -452,58 +466,36 @@ async function processVideoJobWithProgress(sock, jid, quotedMsg, options) {
         { quoted: quotedMsg }
     )
 
-    const postUpload = async (fieldName) => {
-        const form = new FormData()
-        const blob = new Blob([videoBuffer], { type: 'video/mp4' })
-        form.append(fieldName, blob, 'input.mp4')
-        for (const [k, v] of Object.entries(extraFields)) {
-            form.append(k, String(v))
-        }
-
-        const res = await fetch(`${DOWNLOADER_BASE_URL}/${endpointPath}`, {
-            method: 'POST',
-            body: form
-        })
-
-        const text = await res.text()
-        let json = null
-        try { json = JSON.parse(text) } catch {}
-
-        if (!res.ok) {
-            const errMsg = json?.message || text.slice(0, 120)
-            const err = new Error(`HTTP ${res.status}: ${errMsg}`)
-            err.rawMessage = errMsg
-            throw err
-        }
-        return json || {}
+    // Sesuai backend Multer: upload.single('videoFile') + body fields (targetFps / mode)
+    const form = new FormData()
+    const blob = new Blob([videoBuffer], { type: 'video/mp4' })
+    form.append('videoFile', blob, `input_${Date.now()}.mp4`)
+    for (const [k, v] of Object.entries(extraFields)) {
+        form.append(k, String(v))
     }
 
-    let startJson
-    try {
-        startJson = await postUpload('video')
-    } catch (err) {
-        if (String(err.rawMessage || err.message).includes('Unexpected file field')) {
-            startJson = await postUpload('file')
-        } else {
-            throw err
-        }
+    const res = await fetch(`${DOWNLOADER_BASE_URL}/${endpointPath}`, {
+        method: 'POST',
+        body: form
+    })
+
+    const text = await res.text()
+    let startJson = null
+    try { startJson = JSON.parse(text) } catch {}
+
+    if (!res.ok) {
+        const errMsg = startJson?.message || text.slice(0, 150)
+        throw new Error(`HTTP ${res.status}: ${errMsg}`)
     }
 
-    const jobId = startJson?.jobId || startJson?.job_id || startJson?.id || startJson?.result?.jobId
-
-    const directResultUrl = startJson?.url || startJson?.download_url || startJson?.result?.url
-    if (!jobId && directResultUrl) {
-        await editTrackedMessage(sock, jid, statusMsg.key, `*✅ ${jobTitle}*\n\n${buildProgressBar(100)}\n_selesai! mengirim hasil video..._`)
-        return directResultUrl
-    }
-
+    const jobId = startJson?.jobId
     if (!jobId) {
-        throw new Error('Server tidak mengembalikan jobId ataupun URL hasil.')
+        throw new Error(startJson?.message || 'Server tidak mengembalikan jobId.')
     }
 
     let lastPercent = -1
-    let lastStage = ''
-    const maxAttempts = 90
+    let lastStatus = ''
+    const maxAttempts = 120 // maks ~4 menit polling
 
     for (let i = 0; i < maxAttempts; i++) {
         await new Promise(r => setTimeout(r, 2000))
@@ -511,47 +503,51 @@ async function processVideoJobWithProgress(sock, jid, quotedMsg, options) {
         let statusData = null
         try {
             const { data } = await axios.get(`${DOWNLOADER_BASE_URL}/${statusPrefix}/${jobId}`, { timeout: 15000 })
-            statusData = data?.result || data
+            statusData = data
         } catch {
             const { data } = await axios.get(`${DOWNLOADER_BASE_URL}/job/status/${jobId}`, { timeout: 15000 })
-            statusData = data?.result || data
+            statusData = data
         }
 
-        const state = String(statusData?.status || statusData?.state || '').toLowerCase()
-        const rawProgress = statusData?.progress ?? statusData?.percentage ?? statusData?.percent ?? (state === 'completed' || state === 'done' ? 100 : Math.min(95, (i + 1) * 5))
-        const percent = Math.max(0, Math.min(100, Math.round(Number(rawProgress) || 0)))
-        const stageText = statusData?.message || statusData?.stage || state || 'memproses frame video...'
+        // Sesuai response handleJobStatus: { status, type, mode, jobStatus, progress, message, result: { downloadUrl } }
+        const jobStatus = String(statusData?.jobStatus || '').toLowerCase()
+        const percent = Math.max(0, Math.min(100, Math.round(Number(statusData?.progress) || 0)))
 
-        if (percent !== lastPercent || stageText !== lastStage) {
+        if (percent !== lastPercent || jobStatus !== lastStatus) {
             lastPercent = percent
-            lastStage = stageText
+            lastStatus = jobStatus
+            const stageLabel = jobStatus === 'done'
+                ? 'Selesai render!'
+                : `Rendering di server (${percent}%)...`
+
             await editTrackedMessage(
                 sock,
                 jid,
                 statusMsg.key,
-                `*⚙️ ${jobTitle}*\n\n${buildProgressBar(percent)}\n📌 *Status:* ${stageText}`
+                `*⚙️ ${jobTitle}*\n\n${buildProgressBar(percent)}\n📌 *Status:* ${stageLabel}`
             )
         }
 
-        if (state === 'completed' || state === 'done' || state === 'success' || percent >= 100) {
-            const outputUrl = statusData?.url || statusData?.download_url || statusData?.outputUrl || statusData?.result?.url
+        if (jobStatus === 'done') {
+            const outputUrl = statusData?.result?.downloadUrl
             if (outputUrl) {
                 await editTrackedMessage(
                     sock,
                     jid,
                     statusMsg.key,
-                    `*✅ ${jobTitle}*\n\n${buildProgressBar(100)}\n_proses selesai, mengirim video..._`
+                    `*✅ ${jobTitle}*\n\n${buildProgressBar(100)}\n_render kelar, mengirim video ke chat..._`
                 )
                 return outputUrl
             }
+            throw new Error('Job selesai tapi downloadUrl kosong.')
         }
 
-        if (state === 'failed' || state === 'error') {
-            throw new Error(statusData?.error || statusData?.message || 'Proses video gagal di server.')
+        if (jobStatus === 'error') {
+            throw new Error(statusData?.message || 'Proses video gagal di server.')
         }
     }
 
-    throw new Error('Timeout menunggu proses video selesai.')
+    throw new Error('Timeout menunggu proses render selesai.')
 }
 
 let activeSock = null
@@ -801,7 +797,7 @@ async function connectToWhatsApp(savedPairingNumber = null, isReconnect = false)
 - .ytmp3 / .yta <link>
 - .resolve <link>
 - .patchvideo [60|120] (reply video + live progress)
-- .hdr / .converthdr (reply video + live progress)
+- .hdr [sdr|hdr] (reply video + live progress)
 
 - *🛠️ TOOLS MENU (INTEGRATED ENGINE)*
 - /aistart (Nyalain Engine Web AI)
@@ -901,7 +897,7 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                     const { raw, mediaUrl, title, author, mediaType, isAudio } = await fetchTakeServerMedia(platform, args.trim())
 
                     if (platform === 'resolve') {
-                        const resolvedUrl = mediaUrl || raw?.resolvedUrl || raw?.result?.resolvedUrl || '-'
+                        const resolvedUrl = mediaUrl || raw?.resolvedUrl || raw?.result?.resolvedUrl || raw?.url || '-'
                         const teksResolve = `*🔍 URL RESOLVE SUCCESS* 🗿\n\n📝 *Title:* ${title || '-'}\n👤 *Author:* ${author || '-'}\n📦 *Type:* ${mediaType || '-'}\n🔗 *Direct URL:* ${resolvedUrl}`
                         await reactMsg(sock, m, '✅')
                         return await sendTrackedMessage(sock, m.key.remoteJid, { text: teksResolve })
@@ -915,7 +911,7 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                     if (isAudio) {
                         await sendTrackedMessage(sock, m.key.remoteJid, {
                             audio: { url: mediaUrl },
-                            mimetype: 'audio/mp4',
+                            mimetype: 'audio/mpeg',
                             ptt: false
                         })
                         return await reactMsg(sock, m, '✅')
@@ -939,18 +935,26 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
             }
 
             // ==========================================
-            // VIDEO PROCESSOR: PATCH VIDEO 60/120FPS & CONVERT HDR (LIVE EDIT PROGRESS) 🔥
+            // VIDEO PROCESSOR: PATCH VIDEO (targetFps: 60|120) & CONVERT HDR (mode: sdr-to-hdr|hdr-to-sdr) 🔥
             // ==========================================
-            if (command === '.patchvideo' || command === '.patchfps' || command === '.hdr' || command === '.converthdr') {
+            if (command === '.patchvideo' || command === '.patchfps' || command === '.hdr' || command === '.converthdr' || command === '.sdr') {
                 const targetVideo = directVideo || quotedVideo
                 if (!targetVideo) {
                     return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'reply atau kirim video-nya dulu cok! 😭' })
                 }
 
-                const isHdr = command === '.hdr' || command === '.converthdr'
-                const targetFps = args.trim() === '120' ? 120 : 60
+                const isHdrCmd = command === '.hdr' || command === '.converthdr' || command === '.sdr'
+                const argLower = args.trim().toLowerCase()
 
-                pushLog(`Video Processor [${isHdr ? 'convert-hdr' : `patch-video ${targetFps}fps`}] dimulai...`)
+                // Untuk patch-video: backend wajib field 'targetFps' (60 atau 120)
+                const targetFps = argLower === '120' ? 120 : 60
+
+                // Untuk convert-hdr: backend wajib field 'mode' ('sdr-to-hdr' atau 'hdr-to-sdr')
+                const hdrMode = (command === '.sdr' || argLower === 'sdr' || argLower === 'hdr-to-sdr')
+                    ? 'hdr-to-sdr'
+                    : 'sdr-to-hdr'
+
+                pushLog(`Video Processor [${isHdrCmd ? `convert-hdr (${hdrMode})` : `patch-video (${targetFps}fps)`}] dimulai...`)
                 await reactMsg(sock, m, '⏳')
 
                 try {
@@ -959,11 +963,11 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                     for await (const chunk of stream) { videoBuffer = Buffer.concat([videoBuffer, chunk]) }
 
                     const outputUrl = await processVideoJobWithProgress(sock, m.key.remoteJid, m, {
-                        jobTitle: isHdr ? 'CONVERT VIDEO HDR' : `PATCH VIDEO ${targetFps}FPS`,
-                        endpointPath: isHdr ? 'convert-hdr' : 'patch-video',
-                        statusPrefix: isHdr ? 'job/status' : 'patch-video/status',
+                        jobTitle: isHdrCmd ? `CONVERT VIDEO (${hdrMode.toUpperCase()})` : `PATCH VIDEO 1080P @ ${targetFps}FPS`,
+                        endpointPath: isHdrCmd ? 'convert-hdr' : 'patch-video',
+                        statusPrefix: isHdrCmd ? 'job/status' : 'patch-video/status',
                         videoBuffer,
-                        extraFields: isHdr ? {} : { fps: targetFps }
+                        extraFields: isHdrCmd ? { mode: hdrMode } : { targetFps }
                     })
 
                     await sendTrackedMessage(
@@ -971,7 +975,7 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                         m.key.remoteJid,
                         {
                             video: { url: outputUrl },
-                            caption: `*${isHdr ? 'HDR CONVERSION' : `PATCH ${targetFps}FPS`} SUCCESS* 😭🔥\n\n_powered by DownTik & Media Tools API v1.2.7_`
+                            caption: `*${isHdrCmd ? hdrMode.toUpperCase() : `PATCH 1080P ${targetFps}FPS`} SUCCESS* 😭🔥\n\n_powered by DownTik & Media Tools API v1.2.7_`
                         },
                         { quoted: m }
                     )
