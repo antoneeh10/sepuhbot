@@ -1,4 +1,4 @@
-# WhatsApp Bot — Sepuh Dev
+# WhatsApp Bot — Sepuh Bot
 
 Bot WhatsApp berbasis **Node.js** menggunakan [Baileys](https://github.com/WhiskeySockets/Baileys), dilengkapi dashboard konfigurasi, downloader media, generator stiker, tools, speedtest jaringan, anti-sider grup, dan integrasi Gemini AI.
 
