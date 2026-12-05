@@ -140,11 +140,6 @@ git clone https://github.com/antoneeh10/sepuhbot.git
 cd sepuhbot
 ```
 
-Lalu install packages ini
-```
-npm install @yanz_tksrv/sepuhbot
-```
-
 Cek `package.json` menggunakan `ls` (windows powershell/linux/macos) atau menggunakan `dir` (windows) <br>
 Jika proyek sudah memiliki `package.json`, jalankan:
 
