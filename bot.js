@@ -3,19 +3,26 @@ import qrcodeTerminal from 'qrcode-terminal'
 import Jimp from 'jimp'
 import QRCode from 'qrcode'
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
 import http from 'http'
 import axios from 'axios'
 import readline from 'readline'
 import ffmpeg from 'fluent-ffmpeg'
 import webp from 'node-webpmux'
+import { fileURLToPath } from 'url'
 
 // ==========================================
-// KONFIGURASI DASHBOARD PORT 3007 & PERSISTENCE 🔥
+// MULTIPLATFORM PATH RESOLVER (LINUX / WINDOWS / MACOS) 🔥
 // ==========================================
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+
 const DASHBOARD_PORT = 3007
-const CONFIG_FILE = path.join('./', 'bot_config.json')
-const DASHBOARD_HTML_FILE = path.join('./', 'dashboard.html')
+const CONFIG_FILE = path.join(__dirname, 'bot_config.json')
+const DASHBOARD_HTML_FILE = path.join(__dirname, 'dashboard.html')
+const SESSION_DIR = path.join(__dirname, 'session_qr_stiker')
+const TEMP_DIR = os.tmpdir()
 const DOWNLOADER_BASE_URL = 'https://apis-tkzrv.takeserver.web.id/api'
 
 const defaultConfig = {
@@ -49,6 +56,7 @@ let isConnected = false
 let botNumber = '-'
 let processedMessages = 0
 const activityLogs = []
+const botSentMessageIds = new Set() // tracker biar bot gak balesin chatnya sendiri (anti-loop)
 
 function pushLog(msg) {
     const timeStr = new Date().toLocaleTimeString('id-ID', { hour12: false })
@@ -66,6 +74,16 @@ function formatUptime() {
     return `${hours}:${minutes}:${seconds}`
 }
 
+// wrapper kirim pesan biar ID-nya ke-track (cegah self-bot infinite loop)
+async function sendTrackedMessage(sock, jid, content, options = {}) {
+    const sent = await sock.sendMessage(jid, content, options)
+    if (sent?.key?.id) {
+        botSentMessageIds.add(sent.key.id)
+        setTimeout(() => botSentMessageIds.delete(sent.key.id), 30000)
+    }
+    return sent
+}
+
 // helper reaction loading (⏳ -> ✅ / ❌) biar gak spam bubble teks
 async function reactMsg(sock, m, emoji) {
     try {
@@ -75,8 +93,10 @@ async function reactMsg(sock, m, emoji) {
     } catch {}
 }
 
+let dashboardServer = null
 function startDashboardServer() {
-    const server = http.createServer((req, res) => {
+    if (dashboardServer) return
+    dashboardServer = http.createServer((req, res) => {
         const urlPath = (req.url || '/').split('?')[0]
 
         if (req.method === 'GET' && (urlPath === '/' || urlPath === '/dashboard')) {
@@ -93,6 +113,7 @@ function startDashboardServer() {
             return res.end(JSON.stringify({
                 connected: isConnected,
                 botNumber,
+                platform: `${os.platform()} (${os.arch()})`,
                 uptime: formatUptime(),
                 processedMessages,
                 config: botConfig,
@@ -129,8 +150,8 @@ function startDashboardServer() {
         res.end('Not found')
     })
 
-    server.listen(DASHBOARD_PORT, '0.0.0.0', () => {
-        pushLog(`Dashboard aktif di http://localhost:${DASHBOARD_PORT}`)
+    dashboardServer.listen(DASHBOARD_PORT, '0.0.0.0', () => {
+        pushLog(`Dashboard aktif di http://localhost:${DASHBOARD_PORT} [${os.platform()}]`)
     })
 }
 
@@ -199,10 +220,10 @@ async function runDeviceSpeedtest() {
 // HELPER STIKER STATIS & BERGERAK DIET KETAT (< 500KB) 🔥
 // ==========================================
 async function createWebpSticker(inputBufferOrUrl, packname = botConfig.packName, author = botConfig.authorName, isVideo = false) {
-    const id = Date.now() + '_' + Math.floor(Math.random() * 1000)
+    const id = Date.now() + '_' + Math.floor(Math.random() * 10000)
     const extIn = isVideo ? 'mp4' : 'png'
-    const tmpIn = path.join('./', `in_${id}.${extIn}`)
-    const tmpOut = path.join('./', `out_${id}.webp`)
+    const tmpIn = path.join(TEMP_DIR, `wa_in_${id}.${extIn}`)
+    const tmpOut = path.join(TEMP_DIR, `wa_out_${id}.webp`)
 
     let mediaBuffer = inputBufferOrUrl
     if (typeof inputBufferOrUrl === 'string' && inputBufferOrUrl.startsWith('http')) {
@@ -212,66 +233,66 @@ async function createWebpSticker(inputBufferOrUrl, packname = botConfig.packName
 
     fs.writeFileSync(tmpIn, mediaBuffer)
 
-    await new Promise((resolve, reject) => {
-        const cmd = ffmpeg(tmpIn)
-        if (isVideo) {
-            cmd.outputOptions([
-                '-vcodec', 'libwebp',
-                '-vf', 'fps=10,scale=320:320:force_original_aspect_ratio=decrease,format=rgba,pad=320:320:(ow-iw)/2:(oh-ih)/2:color=#00000000',
-                '-loop', '0',
-                '-ss', '00:00:00',
-                '-t', '00:00:04',
-                '-q:v', '45',
-                '-compression_level', '6',
-                '-preset', 'picture',
-                '-an'
-            ])
-        } else {
-            cmd.outputOptions([
-                '-vcodec', 'libwebp',
-                '-vf', 'scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000',
-                '-lossless', '0',
-                '-q:v', '75',
-                '-preset', 'default',
-                '-an'
-            ])
+    try {
+        await new Promise((resolve, reject) => {
+            const cmd = ffmpeg(tmpIn)
+            if (isVideo) {
+                cmd.outputOptions([
+                    '-vcodec', 'libwebp',
+                    '-vf', 'fps=10,scale=320:320:force_original_aspect_ratio=decrease,format=rgba,pad=320:320:(ow-iw)/2:(oh-ih)/2:color=#00000000',
+                    '-loop', '0',
+                    '-ss', '00:00:00',
+                    '-t', '00:00:04',
+                    '-q:v', '45',
+                    '-compression_level', '6',
+                    '-preset', 'picture',
+                    '-an'
+                ])
+            } else {
+                cmd.outputOptions([
+                    '-vcodec', 'libwebp',
+                    '-vf', 'scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000',
+                    '-lossless', '0',
+                    '-q:v', '75',
+                    '-preset', 'default',
+                    '-an'
+                ])
+            }
+
+            cmd.toFormat('webp')
+                .save(tmpOut)
+                .on('end', resolve)
+                .on('error', reject)
+        })
+
+        const img = new webp.Image()
+        await img.load(tmpOut)
+        const json = {
+            'sticker-pack-id': 'com.takeserver.bot',
+            'sticker-pack-name': packname,
+            'sticker-pack-publisher': author,
+            'emojis': ['🗿']
         }
+        const exifAttr = Buffer.from([0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x41, 0x57, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00])
+        const jsonBuff = Buffer.from(JSON.stringify(json), 'utf-8')
+        const exif = Buffer.concat([exifAttr, jsonBuff])
+        exif.writeUIntLE(jsonBuff.length, 14, 4)
+        img.exif = exif
 
-        cmd.toFormat('webp')
-            .save(tmpOut)
-            .on('end', resolve)
-            .on('error', reject)
-    })
-
-    const img = new webp.Image()
-    await img.load(tmpOut)
-    const json = {
-        'sticker-pack-id': 'com.takeserver.bot',
-        'sticker-pack-name': packname,
-        'sticker-pack-publisher': author,
-        'emojis': ['🗿']
+        return await img.save(null)
+    } finally {
+        if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn)
+        if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut)
     }
-    const exifAttr = Buffer.from([0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00, 0x41, 0x57, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x16, 0x00, 0x00, 0x00])
-    const jsonBuff = Buffer.from(JSON.stringify(json), 'utf-8')
-    const exif = Buffer.concat([exifAttr, jsonBuff])
-    exif.writeUIntLE(jsonBuff.length, 14, 4)
-    img.exif = exif
-
-    const finalBuffer = await img.save(null)
-
-    if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn)
-    if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut)
-
-    return finalBuffer
 }
 
 // ==========================================
 // HELPER AUDIO OPUS 16KHZ & SOUND STICKER (WRITER FIELD 26) 🔥
 // ==========================================
 async function convertToOpusAudio(inputBufferOrUrl) {
-    const id = Date.now() + '_' + Math.floor(Math.random() * 1000)
-    const tmpIn = path.join('./', `aud_in_${id}`)
-    const tmpOut = path.join('./', `aud_out_${id}.ogg`)
+    const id = Date.now() + '_' + Math.floor(Math.random() * 10000)
+    const tmpIn = path.join(TEMP_DIR, `wa_aud_in_${id}`)
+    const tmpOut = path.join(TEMP_DIR, `wa_aud_out_${id}.ogg`)
 
     let audBuffer = inputBufferOrUrl
     if (typeof inputBufferOrUrl === 'string' && inputBufferOrUrl.startsWith('http')) {
@@ -281,39 +302,41 @@ async function convertToOpusAudio(inputBufferOrUrl) {
 
     fs.writeFileSync(tmpIn, audBuffer)
 
-    let durationSec = 3
-    await new Promise((resolve, reject) => {
-        ffmpeg(tmpIn)
-            .outputOptions([
-                '-c:a', 'libopus',
-                '-b:a', '24k',
-                '-ar', '16000',
-                '-ac', '1',
-                '-t', '00:00:10',
-                '-vn'
-            ])
-            .toFormat('ogg')
-            .on('codecData', (data) => {
-                if (data?.duration) {
-                    const parts = data.duration.split(':')
-                    if (parts.length === 3) {
-                        const total = (+parts[0]) * 3600 + (+parts[1]) * 60 + parseFloat(parts[2])
-                        if (!isNaN(total) && total > 0) {
-                            durationSec = Math.min(10, Math.max(1, Math.round(total)))
+    try {
+        let durationSec = 3
+        await new Promise((resolve, reject) => {
+            ffmpeg(tmpIn)
+                .outputOptions([
+                    '-c:a', 'libopus',
+                    '-b:a', '24k',
+                    '-ar', '16000',
+                    '-ac', '1',
+                    '-t', '00:00:10',
+                    '-vn'
+                ])
+                .toFormat('ogg')
+                .on('codecData', (data) => {
+                    if (data?.duration) {
+                        const parts = data.duration.split(':')
+                        if (parts.length === 3) {
+                            const total = (+parts[0]) * 3600 + (+parts[1]) * 60 + parseFloat(parts[2])
+                            if (!isNaN(total) && total > 0) {
+                                durationSec = Math.min(10, Math.max(1, Math.round(total)))
+                            }
                         }
                     }
-                }
-            })
-            .save(tmpOut)
-            .on('end', resolve)
-            .on('error', reject)
-    })
+                })
+                .save(tmpOut)
+                .on('end', resolve)
+                .on('error', reject)
+        })
 
-    const finalAudio = fs.readFileSync(tmpOut)
-    if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn)
-    if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut)
-
-    return { buffer: finalAudio, seconds: durationSec }
+        const finalAudio = fs.readFileSync(tmpOut)
+        return { buffer: finalAudio, seconds: durationSec }
+    } finally {
+        if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn)
+        if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut)
+    }
 }
 
 async function sendHybridSoundSticker(sock, jid, stickerBuffer, opusData, isAnimated, quotedMsg) {
@@ -360,6 +383,8 @@ async function sendHybridSoundSticker(sock, jid, stickerBuffer, opusData, isAnim
 
         try {
             await sock.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id })
+            botSentMessageIds.add(waMsg.key.id)
+            setTimeout(() => botSentMessageIds.delete(waMsg.key.id), 30000)
         } finally {
             proto.Message.StickerMessage.encode = origStickerEncode
         }
@@ -367,8 +392,8 @@ async function sendHybridSoundSticker(sock, jid, stickerBuffer, opusData, isAnim
         return 'native_writer_field_26_injected'
     } catch (err) {
         pushLog(`[hybrid fallback] error writer field 26: ${err.message}`)
-        await sock.sendMessage(jid, { sticker: stickerBuffer }, { quoted: quotedMsg })
-        await sock.sendMessage(jid, {
+        await sendTrackedMessage(sock, jid, { sticker: stickerBuffer }, { quoted: quotedMsg })
+        await sendTrackedMessage(sock, jid, {
             audio: opusBuffer,
             mimetype: 'audio/ogg; codecs=opus',
             ptt: true
@@ -397,31 +422,38 @@ const fetchTakeServerMedia = async (platform, targetUrl) => {
     return { raw: data, mediaUrl, title, author, mediaType, isAudio, allDownloads: downloads }
 }
 
-async function connectToWhatsApp(savedPairingNumber = null) {
+let activeSock = null
+
+async function connectToWhatsApp(savedPairingNumber = null, isReconnect = false) {
     const { version } = await fetchLatestBaileysVersion()
-    const { state, saveCreds } = await useMultiFileAuthState('session_qr_stiker')
+    const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR)
 
     let usePairing = false
     let cleanNomor = savedPairingNumber
 
-    if (!state.creds.registered && !cleanNomor) {
-        console.log('\n==============================================')
-        console.log('🔥 METODE LOGIN BOT WA - SEPUH DEV 2026 🔥')
-        console.log('1. Pake QR Code (Buka laptop lu nyet 😭)')
-        console.log('2. Pake Pairing Code (Kaum rebahan hp satu 🗿)')
-        console.log('==============================================\n')
+    // Cek sesi terdaftar. Jika belum dan terminal interaktif (bukan background/auto-boot), tanya metode login
+    if (!state.creds.registered && !cleanNomor && !isReconnect) {
+        if (process.stdin.isTTY) {
+            console.log('\n==============================================')
+            console.log('🔥 METODE LOGIN BOT WA - SEPUH DEV 2026 🔥')
+            console.log('1. Pake QR Code (Buka laptop lu nyet 😭)')
+            console.log('2. Pake Pairing Code (Kaum rebahan hp satu 🗿)')
+            console.log('==============================================\n')
 
-        const opsi = await question('pilih metode login (ketik 1 ato 2) bre: ')
+            const opsi = await question('pilih metode login (ketik 1 ato 2) bre: ')
 
-        if (opsi.trim() === '2') {
-            usePairing = true
-            const nomorBot = await question('\nmasukin nomor wa bot lu (wajib awalan 62, contoh: 628123456789): ')
-            cleanNomor = nomorBot.replace(/[^0-9]/g, '')
-            if (cleanNomor.startsWith('0')) {
-                cleanNomor = '62' + cleanNomor.slice(1)
+            if (opsi.trim() === '2') {
+                usePairing = true
+                const nomorBot = await question('\nmasukin nomor wa bot lu (wajib awalan 62, contoh: 628123456789): ')
+                cleanNomor = nomorBot.replace(/[^0-9]/g, '')
+                if (cleanNomor.startsWith('0')) {
+                    cleanNomor = '62' + cleanNomor.slice(1)
+                }
+            } else {
+                console.log('\n[!] mode QR code aktif, meluncur gres... 🗿')
             }
         } else {
-            console.log('\n[!] mode QR code aktif, meluncur gres... 🗿')
+            pushLog('[!] Mode non-interaktif terdeteksi (PM2/Service/Boot), otomatis mode QR tanpa prompt...')
         }
     } else if (cleanNomor) {
         usePairing = true
@@ -436,6 +468,7 @@ async function connectToWhatsApp(savedPairingNumber = null) {
         defaultQueryTimeoutMs: undefined,
         syncFullHistory: false
     })
+    activeSock = sock
 
     let pairingRequested = false
 
@@ -467,14 +500,15 @@ async function connectToWhatsApp(savedPairingNumber = null) {
             isConnected = false
             const statusCode = lastDisconnect?.error?.output?.statusCode
             if (statusCode !== DisconnectReason.loggedOut) {
-                setTimeout(() => { connectToWhatsApp(usePairing ? cleanNomor : null) }, 5000)
+                pushLog(`koneksi putus (${statusCode || 'unknown'}), reconnect dalam 5 detik...`)
+                setTimeout(() => { connectToWhatsApp(usePairing ? cleanNomor : null, true) }, 5000)
             } else {
                 pushLog('sesi logout bre! hapus folder session_qr_stiker terus jalanin ulang.')
             }
         } else if (connection === 'open') {
             isConnected = true
             botNumber = sock.user?.id?.split(':')[0] || '-'
-            pushLog(`Bot terhubung (${botNumber}) • Dashboard siap di http://localhost:${DASHBOARD_PORT}`)
+            pushLog(`Bot terhubung (${botNumber}) • Hybrid Mode Aktif • Dashboard di http://localhost:${DASHBOARD_PORT}`)
         }
     })
 
@@ -543,7 +577,7 @@ async function connectToWhatsApp(savedPairingNumber = null) {
             const teksRandom = kataSindiran[Math.floor(Math.random() * kataSindiran.length)]
 
             try {
-                await sock.sendMessage(groupJid, { text: teksRandom, mentions: [resolvedJid] })
+                await sendTrackedMessage(sock, groupJid, { text: teksRandom, mentions: [resolvedJid] })
             } catch (err) {
                 pushLog(`gagal ngirim sindiran anti sider: ${err.message}`)
             }
@@ -568,20 +602,26 @@ async function connectToWhatsApp(savedPairingNumber = null) {
 
     sock.ev.removeAllListeners('messages.upsert')
 
+    // ==========================================
+    // HYBRID HANDLER: SELF-BOT + PUBLIC BOT 🔥
+    // ==========================================
     sock.ev.on('messages.upsert', async (event) => {
         try {
             if (!event.messages || event.messages.length === 0) return
             const m = event.messages[0]
             if (!m?.message) return
-            if (!m.key?.fromMe) return
+            if (m.key?.remoteJid === 'status@broadcast') return
 
-            processedMessages += 1
+            // Cegah bot merespon pesan yang baru saja dikirim oleh bot sendiri
+            if (m.key?.id && botSentMessageIds.has(m.key.id)) return
+
+            const isFromMe = Boolean(m.key?.fromMe)
             const msg = m.message
             const quotedMsg = msg.extendedTextMessage?.contextInfo?.quotedMessage || null
 
             const messageText = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.videoMessage?.caption || ''
-            const command = messageText.split(' ')[0].toLowerCase()
-            const args = messageText.split(' ').slice(1).join(' ')
+            const command = messageText.trim().split(/\s+/)[0].toLowerCase()
+            const args = messageText.trim().split(/\s+/).slice(1).join(' ')
 
             const directImage = msg.imageMessage || null
             const quotedImage = quotedMsg?.imageMessage || null
@@ -589,64 +629,81 @@ async function connectToWhatsApp(savedPairingNumber = null) {
             const quotedVideo = quotedMsg?.videoMessage || null
             const quotedAudio = quotedMsg?.audioMessage || null
 
+            // Aturan Hybrid Self-Bot:
+            // - Semua command (awalan '.' atau '/', atau 'p'/'ping') bisa dipakai oleh owner (fromMe) MAUPUN orang lain.
+            // - Auto-stiker kirim foto tanpa caption cuma aktif buat owner (biar gak ganggu orang kirim foto biasa di grup).
+            // - Fitur AI Chat aktif buat orang lain jika aiSessionActive = true, dan buat owner jika pakai prefix '.ai <tanya>' atau di chat pribadi ke diri sendiri.
+            const isKnownPrefix = command.startsWith('.') || command.startsWith('/') || command === 'p' || command === 'ping'
+            if (!isKnownPrefix && !(isFromMe && directImage && !messageText) && !botConfig.aiSessionActive) {
+                return
+            }
+
+            processedMessages += 1
+
             if (command === 'p' || command === 'ping') {
-                return await sock.sendMessage(m.key.remoteJid, { text: 'pong! ngerespon aman jaya bre 🗿' })
+                return await sendTrackedMessage(sock, m.key.remoteJid, { text: `pong! ngerespon aman jaya bre [${os.platform()}] 🗿` })
             }
 
             if (command === '.menu' || command === '.help') {
                 const localeDate = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })
                 const localeTime = new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).replace(/\./g, ':')
 
-                const menuText = `◦ *Library:* Baileys V ${version}
+                const menuText = `◦ *Library:* Baileys V ${version.join('.')}
+◦ *OS Engine:* ${os.platform()} (${os.arch()})
+◦ *Mode:* Hybrid (Self + Public)
 
-  ◦ Uptime : ${formatUptime()}
-  ◦ Tanggal : ${localeDate}
-  ◦ Waktu : ${localeTime}
-  ◦ Dashboard : http://localhost:${DASHBOARD_PORT}
+- Uptime : ${formatUptime()}
+- Tanggal : ${localeDate}
+- Waktu : ${localeTime}
+- Dashboard : http://localhost:${DASHBOARD_PORT}
 
-  ◦ *MAIN & STICKER MENU*
-  ◦ .menu
-  ◦ .ping / p
-  ◦ .speedtest / .speed
-  ◦ .stiker (reply foto / video gif)
-  ◦ .saudio <teks/link> (reply foto / video)
-  ◦ .brat <teks + emoji>
-  ◦ .smeme <atas|bawah> (reply foto)
+- *MAIN & STICKER MENU*
+- .menu
+- .ping / p
+- .speedtest / .speed
+- .stiker (reply foto / video gif)
+- .saudio <teks/link> (reply foto / video)
+- .brat <teks + emoji>
+- .smeme <atas|bawah> (reply foto)
 
-  ◦ *📥 TAKESERVER UNIFIED DOWNLOADER*
-  ◦ .tiktok / .tikdl <link>
-  ◦ .instagram / .ig <link>
-  ◦ .youtube / .yt <link>
-  ◦ .ytmp3 / .yta <link>
+- *📥 TAKESERVER UNIFIED DOWNLOADER*
+- .tiktok / .tikdl <link>
+- .instagram / .ig <link>
+- .youtube / .yt <link>
+- .ytmp3 / .yta <link>
 
-  ◦ *🛠️ TOOLS MENU (INTEGRATED ENGINE)*
-  ◦ /aistart (Nyalain Engine Web AI)
-  ◦ /aiend (Matiin Engine Web AI)
-  ◦ .qr / .qrcode <teks>
-  ◦ .kalkulator <soal>
-  ◦ .removebg / .nobg (reply foto)
+- *🛠️ TOOLS MENU (INTEGRATED ENGINE)*
+- /aistart (Nyalain Engine Web AI)
+- /aiend (Matiin Engine Web AI)
+- .ai <pertanyaan> (Tanya AI langsung)
+- .qr / .qrcode <teks>
+- .kalkulator <soal>
+- .removebg / .nobg (reply foto)
 
-  ◦ *System Inject:* Anti-Sider Grup [${botConfig.antiSider ? 'ACTIVE' : 'OFF'}]
+- *System Inject:* Anti-Sider Grup [${botConfig.antiSider ? 'ACTIVE' : 'OFF'}]
   
 _© 2026 sepuh dev - powered by takeserver api_`
 
-                return await sock.sendMessage(m.key.remoteJid, { text: menuText })
+                return await sendTrackedMessage(sock, m.key.remoteJid, { text: menuText })
             }
 
+            // Kontrol AI Session khusus owner (fromMe)
             if (command === '/aistart') {
+                if (!isFromMe) return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'khusus owner bot yang bisa nyalain mode ini bre 🗿' })
                 saveConfig({ aiSessionActive: true })
                 pushLog('AI Session diaktifkan lewat /aistart')
                 await reactMsg(sock, m, '✅')
-                return await sock.sendMessage(m.key.remoteJid, {
+                return await sendTrackedMessage(sock, m.key.remoteJid, {
                     text: `*SYSTEM INTEGRATION INJECTED* 😭🔥\n\nstatus: *online*\nengine: *gemini-3.1-flash-lite server script*\nbilek: halo bre, gua udah standby! tanya apa aja bebas pake huruf kecil gres! 🗿`
                 })
             }
 
             if (command === '/aiend') {
+                if (!isFromMe) return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'khusus owner bot yang bisa matiin mode ini bre 🗿' })
                 saveConfig({ aiSessionActive: false })
                 pushLog('AI Session dimatikan lewat /aiend')
                 await reactMsg(sock, m, '✅')
-                return await sock.sendMessage(m.key.remoteJid, {
+                return await sendTrackedMessage(sock, m.key.remoteJid, {
                     text: `*SYSTEM INTEGRATION SUSPENDED* 🙃\n\nstatus: *offline*\nengine: *all_sessions storage locked*\npesan: obrolan berhasil ditutup gres! 🥲`
                 })
             }
@@ -673,11 +730,11 @@ _© 2026 sepuh dev - powered by takeserver api_`
 _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                     pushLog(`Speedtest selesai: DL ${st.downloadMbps} Mbps | UL ${st.uploadMbps} Mbps | Ping ${st.pingMs} ms`)
                     await reactMsg(sock, m, '✅')
-                    return await sock.sendMessage(m.key.remoteJid, { text: teksSpeed })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: teksSpeed })
                 } catch (err) {
                     pushLog(`error speedtest: ${err.message}`)
                     await reactMsg(sock, m, '❌')
-                    return await sock.sendMessage(m.key.remoteJid, { text: 'gagal ngetes speed koneksi perangkat lu bre, cek sinyal atau coba lagi! 🥲' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'gagal ngetes speed koneksi perangkat lu bre, cek sinyal atau coba lagi! 🥲' })
                 }
             }
 
@@ -698,7 +755,7 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
             }
 
             if (downloaderMap[command]) {
-                if (!args) return await sock.sendMessage(m.key.remoteJid, { text: 'link-nya mana cok? 😭' })
+                if (!args) return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'link-nya mana cok? 😭' })
                 const platform = downloaderMap[command]
                 pushLog(`Downloader ${platform} -> ${args.trim()}`)
                 await reactMsg(sock, m, '⏳')
@@ -708,11 +765,11 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
 
                     if (!mediaUrl) {
                         await reactMsg(sock, m, '❌')
-                        return await sock.sendMessage(m.key.remoteJid, { text: `api *${platform}* ngerespon tapi link medianya kosong cok! 🥲` })
+                        return await sendTrackedMessage(sock, m.key.remoteJid, { text: `api *${platform}* ngerespon tapi link medianya kosong cok! 🥲` })
                     }
 
                     if (isAudio) {
-                        await sock.sendMessage(m.key.remoteJid, {
+                        await sendTrackedMessage(sock, m.key.remoteJid, {
                             audio: { url: mediaUrl },
                             mimetype: 'audio/mp4',
                             ptt: false
@@ -725,15 +782,15 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                     const captionText = infoHeader ? `${infoHeader}\n\n*${platform.toUpperCase()} DOWNLOAD SUCCESS* 😭🔥` : `*${platform.toUpperCase()} DOWNLOAD SUCCESS* 😭🔥`
 
                     if (isImage) {
-                        await sock.sendMessage(m.key.remoteJid, { image: { url: mediaUrl }, caption: captionText })
+                        await sendTrackedMessage(sock, m.key.remoteJid, { image: { url: mediaUrl }, caption: captionText })
                     } else {
-                        await sock.sendMessage(m.key.remoteJid, { video: { url: mediaUrl }, caption: captionText })
+                        await sendTrackedMessage(sock, m.key.remoteJid, { video: { url: mediaUrl }, caption: captionText })
                     }
                     return await reactMsg(sock, m, '✅')
                 } catch (e) {
                     pushLog(`error downloader [${platform}]: ${e.message}`)
                     await reactMsg(sock, m, '❌')
-                    return await sock.sendMessage(m.key.remoteJid, { text: `gagal nembak api *${platform}* takeserver bre, cek server atau link-nya valid kagak! 🥲` })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: `gagal nembak api *${platform}* takeserver bre, cek server atau link-nya valid kagak! 🥲` })
                 }
             }
 
@@ -741,33 +798,33 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
             // TOOLS MENU (.qr, .kalkulator, .removebg)
             // ==========================================
             if (command === '.qr' || command === '.qrcode') {
-                if (!args) return await sock.sendMessage(m.key.remoteJid, { text: 'teksnya mana cok?' })
+                if (!args) return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'teksnya mana cok?' })
                 await reactMsg(sock, m, '⏳')
                 try {
                     const qrBuffer = await QRCode.toBuffer(args, { type: 'png', width: 512 })
-                    await sock.sendMessage(m.key.remoteJid, { image: qrBuffer, caption: `*QR CODE SUCCESS* 😭🔥\n\n📝 *Text:* ${args}` })
+                    await sendTrackedMessage(sock, m.key.remoteJid, { image: qrBuffer, caption: `*QR CODE SUCCESS* 😭🔥\n\n📝 *Text:* ${args}` })
                     return await reactMsg(sock, m, '✅')
                 } catch {
                     await reactMsg(sock, m, '❌')
-                    return await sock.sendMessage(m.key.remoteJid, { text: 'gagal generate qrcode bre 🥲' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'gagal generate qrcode bre 🥲' })
                 }
             }
 
             if (command === '.kalkulator' || command === '.hitung') {
-                if (!args) return await sock.sendMessage(m.key.remoteJid, { text: 'soalnya mana cok?' })
+                if (!args) return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'soalnya mana cok?' })
                 try {
                     const sanitizeInput = args.replace(/[^0-9+\-*/().]/g, '')
                     const result = new Function(`return ${sanitizeInput}`)()
-                    return await sock.sendMessage(m.key.remoteJid, { text: `*⚡ KALKULATOR SEPUH ⚡*\n\n📝 *Soal:* ${args}\n✅ *Hasil:* *${result}*\n\n_© sepuh bot_` })
-                } catch { return await sock.sendMessage(m.key.remoteJid, { text: 'gagal hitung, format lu salah cok! 🥲' }) }
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: `*⚡ KALKULATOR SEPUH ⚡*\n\n📝 *Soal:* ${args}\n✅ *Hasil:* *${result}*\n\n_© sepuh bot_` })
+                } catch { return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'gagal hitung, format lu salah cok! 🥲' }) }
             }
 
             if (command === '.removebg' || command === '.nobg') {
                 if (!botConfig.removeBgApiKey || botConfig.removeBgApiKey === 'API_KEY_REMOVEBG_LU_DISINI') {
-                    return await sock.sendMessage(m.key.remoteJid, { text: 'woi API Key Removebg belum lu pasang di dashboard port 3007! 😭' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'woi API Key Removebg belum lu pasang di dashboard port 3007! 😭' })
                 }
                 const imageMessage = directImage || quotedImage
-                if (!imageMessage) return await sock.sendMessage(m.key.remoteJid, { text: 'reply fotonya mana cok? 😭' })
+                if (!imageMessage) return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'reply fotonya mana cok? 😭' })
                 await reactMsg(sock, m, '⏳')
                 try {
                     const stream = await downloadContentFromMessage(imageMessage, 'image')
@@ -785,12 +842,12 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                             responseType: 'arraybuffer'
                         }
                     )
-                    await sock.sendMessage(m.key.remoteJid, { image: Buffer.from(response.data), caption: `*REMOVE BACKGROUND SUKSES* 😭🔥` })
+                    await sendTrackedMessage(sock, m.key.remoteJid, { image: Buffer.from(response.data), caption: `*REMOVE BACKGROUND SUKSES* 😭🔥` })
                     return await reactMsg(sock, m, '✅')
                 } catch (err) {
                     pushLog(`error removebg: ${err.message}`)
                     await reactMsg(sock, m, '❌')
-                    return await sock.sendMessage(m.key.remoteJid, { text: 'gagal remove background api limit atau key salah bre! 🥲' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'gagal remove background api limit atau key salah bre! 🥲' })
                 }
             }
 
@@ -802,10 +859,10 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                 const targetVideo = directVideo || quotedVideo
 
                 if (!targetImage && !targetVideo) {
-                    return await sock.sendMessage(m.key.remoteJid, { text: 'reply foto atau video-nya dulu cok! 😭' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'reply foto atau video-nya dulu cok! 😭' })
                 }
                 if (targetImage && !args && !quotedAudio) {
-                    return await sock.sendMessage(m.key.remoteJid, { text: 'kalo foto kasih teks TTS atau link mp3 bre! contoh: .saudio anjay mabar' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'kalo foto kasih teks TTS atau link mp3 bre! contoh: .saudio anjay mabar' })
                 }
 
                 pushLog(`Render Sound Sticker (${targetVideo ? 'video' : 'foto'}) • pack="${botConfig.packName}" author="${botConfig.authorName}"`)
@@ -837,7 +894,7 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                 } catch (err) {
                     pushLog(`error hybrid sound sticker: ${err.message}`)
                     await reactMsg(sock, m, '❌')
-                    return await sock.sendMessage(m.key.remoteJid, { text: 'gagal ngeracik sound sticker bre, pastiin video ada suaranya atau ffmpeg libopus aman! 🥲' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'gagal ngeracik sound sticker bre, pastiin video ada suaranya atau ffmpeg libopus aman! 🥲' })
                 }
                 return
             }
@@ -847,16 +904,16 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
             // ==========================================
             const isStickerCmd = command === '.stiker' || command === '.sticker' || command === '.smeme'
 
-            if (isStickerCmd || (directImage && !messageText)) {
+            if (isStickerCmd || (isFromMe && directImage && !messageText)) {
                 const targetImage = directImage || quotedImage
                 const targetVideo = directVideo || quotedVideo
 
                 if (!targetImage && !targetVideo) {
-                    return await sock.sendMessage(m.key.remoteJid, { text: 'kirim atau reply foto/video-nya mana cok? 😭' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'kirim atau reply foto/video-nya mana cok? 😭' })
                 }
 
                 if (command === '.smeme' && targetVideo) {
-                    return await sock.sendMessage(m.key.remoteJid, { text: '.smeme cuma buat foto bre, bukan video! 😭' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: '.smeme cuma buat foto bre, bukan video! 😭' })
                 }
 
                 try {
@@ -871,7 +928,7 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                     if (command === '.smeme') {
                         if (!args) {
                             await reactMsg(sock, m, '❌')
-                            return await sock.sendMessage(m.key.remoteJid, { text: 'kasih teks atas|bawah cok!' })
+                            return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'kasih teks atas|bawah cok!' })
                         }
                         const [top, bottom] = args.split('|')
                         const topText = top ? encodeURIComponent(top.trim().replace(/\s+/g, '_')) : '_'
@@ -885,12 +942,12 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
                     }
 
                     const stickerBuffer = await createWebpSticker(buffer, botConfig.packName, botConfig.authorName, isVideo)
-                    await sock.sendMessage(m.key.remoteJid, { sticker: stickerBuffer })
+                    await sendTrackedMessage(sock, m.key.remoteJid, { sticker: stickerBuffer })
                     return await reactMsg(sock, m, '✅')
                 } catch (err) {
                     pushLog(`error render stiker: ${err.message}`)
                     await reactMsg(sock, m, '❌')
-                    return await sock.sendMessage(m.key.remoteJid, { text: 'gagal render stiker cok 🥲' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'gagal render stiker cok 🥲' })
                 }
             }
 
@@ -898,7 +955,7 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
             // BRAT STRETCH HORIZONTAL + INLINE APPLE/TWEMOJI COLOR EMOJI 🔥
             // ==========================================
             if (command === '.brat') {
-                if (!args) return await sock.sendMessage(m.key.remoteJid, { text: 'teksnya mana cok? contoh: .brat tulus 😭🗿' })
+                if (!args) return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'teksnya mana cok? contoh: .brat tulus 😭🗿' })
                 await reactMsg(sock, m, '⏳')
 
                 try {
@@ -989,26 +1046,34 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
 
                     const bratBuffer = await tempCanvas.getBufferAsync(Jimp.MIME_PNG)
                     const stickerBuffer = await createWebpSticker(bratBuffer, botConfig.packName, botConfig.authorName, false)
-                    await sock.sendMessage(m.key.remoteJid, { sticker: stickerBuffer })
+                    await sendTrackedMessage(sock, m.key.remoteJid, { sticker: stickerBuffer })
                     return await reactMsg(sock, m, '✅')
                 } catch (err) {
                     pushLog(`error render brat: ${err.message}`)
                     await reactMsg(sock, m, '❌')
-                    return await sock.sendMessage(m.key.remoteJid, { text: 'gagal render brat emoji bre 🥲' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'gagal render brat emoji bre 🥲' })
                 }
             }
 
             // ==========================================
-            // ENGINE LIVE AI CHAT INJECTOR
+            // ENGINE LIVE AI CHAT INJECTOR (.ai atau mode /aistart)
             // ==========================================
-            if (botConfig.aiSessionActive && !command.startsWith('.')) {
+            const isExplicitAiCmd = command === '.ai'
+            const isSelfChat = m.key?.remoteJid?.split('@')[0] === botNumber
+            const shouldTriggerAutoAi = botConfig.aiSessionActive && !command.startsWith('.') && !command.startsWith('/') && (!isFromMe || isSelfChat)
+
+            if (isExplicitAiCmd || shouldTriggerAutoAi) {
+                const promptUser = isExplicitAiCmd ? args : messageText
+                if (!promptUser || !promptUser.trim()) {
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'mau nanya apa lu cok? ketik .ai <pertanyaan> 😭' })
+                }
+
                 if (!botConfig.geminiApiKey || botConfig.geminiApiKey === 'API_KEY_GEMINI_LU_DISINI') {
-                    return await sock.sendMessage(m.key.remoteJid, { text: 'woi API KEY GEMINI belum lu pasang di dashboard port 3007! 😭' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'woi API KEY GEMINI belum lu pasang di dashboard port 3007! 😭' })
                 }
 
                 await reactMsg(sock, m, '⏳')
                 try {
-                    const promptUser = messageText
                     const urlGemini = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent?key=${botConfig.geminiApiKey}`
 
                     const response = await axios.post(urlGemini, {
@@ -1027,11 +1092,11 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
 
                     const hasilBalesan = response.data?.candidates?.[0]?.content?.parts?.[0]?.text || 'aduh blank otaknya bre, coba lagi... 😭'
                     await reactMsg(sock, m, '✅')
-                    return await sock.sendMessage(m.key.remoteJid, { text: hasilBalesan })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: hasilBalesan })
                 } catch (err) {
                     pushLog(`error gemini ai: ${err.message}`)
                     await reactMsg(sock, m, '❌')
-                    return await sock.sendMessage(m.key.remoteJid, { text: 'gagal nembak api gemini, cek koneksi atau key-nya bre! 🥲' })
+                    return await sendTrackedMessage(sock, m.key.remoteJid, { text: 'gagal nembak api gemini, cek koneksi atau key-nya bre! 🥲' })
                 }
             }
         } catch (globalErr) {
@@ -1041,6 +1106,19 @@ _diukur langsung dari koneksi perangkat pengguna • cloudflare edge_`
 
     sock.ev.on('creds.update', saveCreds)
 }
+
+// Graceful shutdown di Linux, Windows, & macOS
+function gracefulExit(signal) {
+    pushLog(`Menerima sinyal ${signal}, menutup koneksi bot & dashboard...`)
+    if (dashboardServer) dashboardServer.close()
+    if (activeSock) {
+        try { activeSock.end(undefined) } catch {}
+    }
+    process.exit(0)
+}
+
+process.on('SIGINT', () => gracefulExit('SIGINT'))
+process.on('SIGTERM', () => gracefulExit('SIGTERM'))
 
 startDashboardServer()
 connectToWhatsApp()
