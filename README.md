@@ -229,7 +229,8 @@ Struktur minimum yang digunakan:
 
 ```text
 project/
-├── index.js
+ 📁 node_modules
+├── bot.js
 ├── dashboard.html
 ├── package.json
 ├── package-lock.json
