@@ -137,7 +137,7 @@ Modul bawaan Node.js yang digunakan antara lain `fs`, `path`, `http`, dan `readl
 Jika proyek sudah memiliki `package.json`, jalankan:
 
 ```bash
-npm install
+npm install --legacy-peer-deps
 ```
 
 Jika belum, inisialisasi proyek dan pasang package yang digunakan:
