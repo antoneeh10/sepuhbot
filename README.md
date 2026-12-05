@@ -250,7 +250,7 @@ File sementara untuk pemrosesan media dibuat di folder utama dan dihapus setelah
 ## 📝 Lisensi dan Atribusi
 
 Lihat pada halaman License (MIT License)
-Atribusi Lihat pada halaman [ATRIBUTION.md](ATRIBUTION.md).
+Atribusi Lihat pada halaman [ATRIBUTION](ATRIBUTION.md).
 
 ## © Credits
 
