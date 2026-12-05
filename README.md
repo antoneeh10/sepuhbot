@@ -162,7 +162,7 @@ FFmpeg juga harus diinstal secara terpisah dan tersedia melalui PATH sistem.
 5. Jalankan file utama bot:
 
 ```bash
-node index.js
+node bot.js
 ```
 
 > Sesuaikan `index.js` dengan nama file utama jika berbeda.
