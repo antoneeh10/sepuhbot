@@ -445,28 +445,46 @@ async function processVideoJobWithProgress(sock, jid, quotedMsg, options) {
         { quoted: quotedMsg }
     )
 
-    const form = new FormData()
-    const blob = new Blob([videoBuffer], { type: 'video/mp4' })
-    form.append('video', blob, 'input.mp4')
-    form.append('file', blob, 'input.mp4')
-    for (const [k, v] of Object.entries(extraFields)) {
-        form.append(k, String(v))
+    // Helper POST multipart/form-data dengan 1 field spesifik (anti "Unexpected file field" Multer)
+    const postUpload = async (fieldName) => {
+        const form = new FormData()
+        const blob = new Blob([videoBuffer], { type: 'video/mp4' })
+        form.append(fieldName, blob, 'input.mp4')
+        for (const [k, v] of Object.entries(extraFields)) {
+            form.append(k, String(v))
+        }
+
+        const res = await fetch(`${DOWNLOADER_BASE_URL}/${endpointPath}`, {
+            method: 'POST',
+            body: form
+        })
+
+        const text = await res.text()
+        let json = null
+        try { json = JSON.parse(text) } catch {}
+
+        if (!res.ok) {
+            const errMsg = json?.message || text.slice(0, 120)
+            const err = new Error(`HTTP ${res.status}: ${errMsg}`)
+            err.rawMessage = errMsg
+            throw err
+        }
+        return json || {}
     }
 
-    const startRes = await fetch(`${DOWNLOADER_BASE_URL}/${endpointPath}`, {
-        method: 'POST',
-        body: form
-    })
-
-    if (!startRes.ok) {
-        const errText = await startRes.text().catch(() => '')
-        throw new Error(`HTTP ${startRes.status}: ${errText.slice(0, 120)}`)
+    let startJson
+    try {
+        startJson = await postUpload('video')
+    } catch (err) {
+        if (String(err.rawMessage || err.message).includes('Unexpected file field')) {
+            startJson = await postUpload('file')
+        } else {
+            throw err
+        }
     }
 
-    const startJson = await startRes.json()
     const jobId = startJson?.jobId || startJson?.job_id || startJson?.id || startJson?.result?.jobId
 
-    // Jika server langsung mengembalikan hasil tanpa async jobId
     const directResultUrl = startJson?.url || startJson?.download_url || startJson?.result?.url
     if (!jobId && directResultUrl) {
         await editTrackedMessage(sock, jid, statusMsg.key, `*✅ ${jobTitle}*\n\n${buildProgressBar(100)}\n_selesai! mengirim hasil video..._`)
@@ -479,7 +497,7 @@ async function processVideoJobWithProgress(sock, jid, quotedMsg, options) {
 
     let lastPercent = -1
     let lastStage = ''
-    const maxAttempts = 90 // maks ~3 menit polling
+    const maxAttempts = 90
 
     for (let i = 0; i < maxAttempts; i++) {
         await new Promise(r => setTimeout(r, 2000))
@@ -489,7 +507,6 @@ async function processVideoJobWithProgress(sock, jid, quotedMsg, options) {
             const { data } = await axios.get(`${DOWNLOADER_BASE_URL}/${statusPrefix}/${jobId}`, { timeout: 15000 })
             statusData = data?.result || data
         } catch {
-            // Fallback ke endpoint /api/job/status/:jobId jika route spesifik gagal
             const { data } = await axios.get(`${DOWNLOADER_BASE_URL}/job/status/${jobId}`, { timeout: 15000 })
             statusData = data?.result || data
         }
