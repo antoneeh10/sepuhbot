@@ -146,7 +146,7 @@ Jika proyek sudah memiliki `package.json`, jalankan:
 ```bash
  npm install @yanz_tksrv/sepuhbot --legacy-peer-deps
  npm install qrcode --legacy-peer-deps
- npm install ffmpeg-static
+ npm install ffmpeg-static --legacy-peer-deps
 ```
 
 Jika belum, inisialisasi proyek dan pasang package yang digunakan:
